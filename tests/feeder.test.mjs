@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { fetchContributionCalendar, loadCalendarFromFile, normalizeCalendar } from '../src/github.mjs';
 import { buildFeederPlan } from '../src/path.mjs';
 import { CHARACTER_IDS, CHARACTERS, resolveCharacter } from '../src/characters.mjs';
-import { parseOutputSpec, renderFeederSvg } from '../src/svg.mjs';
+import { parseOutputSpec, renderFeederSvg, THEMES } from '../src/svg.mjs';
 import { parseCliArgs, runCli } from '../src/cli.mjs';
 import { runAction } from '../src/action.mjs';
 
@@ -95,29 +95,116 @@ test('GraphQL client sends variables and handles credentials, HTTP and API error
   }), /no access/);
 });
 
-test('serpentine steps increase monotonically and schedule only active cells', () => {
+const coordinates = cell => [cell.weekIndex, cell.weekday];
+
+function checkHunt(calendar, plan) {
+  const { gridCells, steps, eatEvents, stats } = plan;
+  assert.deepEqual(gridCells, calendar.weeks.flatMap(({ weekIndex, days }) =>
+    days.map(day => ({ weekIndex, ...day }))));
+  const remaining = new Map(gridCells.filter(cell => cell.count > 0 && cell.level >= 1)
+    .map(cell => [coordinates(cell).join(','), cell]));
+  assert.equal(stats.activeCells, remaining.size);
+  assert.equal(eatEvents.length, remaining.size);
+  let eaten = 0;
+  let facing = 1;
+  steps.forEach((step, index) => {
+    assert.equal(step.stepIndex, index);
+    assert.equal(step.progress, index / Math.max(1, steps.length - 1));
+    if (index) {
+      const dx = step.weekIndex - steps[index - 1].weekIndex;
+      const dy = step.weekday - steps[index - 1].weekday;
+      assert.equal(Math.abs(dx) + Math.abs(dy), 1);
+      assert.deepEqual([step.dx, step.dy], [dx, dy]);
+      if (index >= 2) assert.notDeepEqual(coordinates(step), coordinates(steps[index - 2]));
+    }
+    facing = step.dx || facing;
+    assert.deepEqual([step.facing, step.angle], [facing, step.dy * 22]);
+    const key = coordinates(step).join(',');
+    const food = remaining.get(key);
+    assert.equal(step.ate, Boolean(food));
+    if (food) {
+      const { weekIndex, weekday, count, level } = food;
+      assert.deepEqual(eatEvents[eaten++], {
+        stepIndex: index, weekIndex, weekday, progress: step.progress, count, level, spawnsRice: level >= 2
+      });
+      remaining.delete(key);
+    }
+  });
+  assert.equal(remaining.size, 0);
+}
+
+test('four-way hunts eat each active cell on first arrival, including partial weeks', () => {
   const calendar = calendarOf([0, 1, 4], [9, 0, 3], [0, 1]);
-  const { steps, eatEvents, stats, durationSec } = buildFeederPlan(calendar, { speed: 'fast' });
+  const plan = buildFeederPlan(calendar, { speed: 'fast' });
+  checkHunt(calendar, plan);
+  const { steps, eatEvents, stats, durationSec, stepDurationSec } = plan;
   assert.equal(durationSec, 12);
-  assert.deepEqual(steps.map(step => step.weekday), [0, 1, 2, 2, 1, 0, 0, 1]);
-  assert.deepEqual(steps.map(step => step.facing), [1, 1, 1, -1, -1, -1, 1, 1]);
-  steps.forEach((step, index) => assert.equal(step.progress, index / 7));
-  assert.deepEqual(eatEvents.map(event => event.stepIndex), [1, 2, 3, 5, 7]);
+  assert.equal(stepDurationSec, 12 * .92 / 6);
+  assert.deepEqual(steps.map(coordinates), [[0, 1], [0, 2], [1, 2], [2, 2], [2, 1], [2, 0], [1, 0]]);
+  assert.deepEqual([steps[0].dx, steps[0].dy], [0, 1]);
+  assert.deepEqual(eatEvents.map(event => event.stepIndex), [0, 1, 2, 4, 6]);
   assert.deepEqual(stats, { totalCells: 8, activeCells: 5, totalContributions: 18, riceBowls: 3, ironBowlsStacked: 1 });
   assert.equal(buildFeederPlan(calendar, { riceMode: false }).stats.riceBowls, 0);
   assert.equal(buildFeederPlan(calendar, { speed: 'other' }).durationSec, 20);
   assert.equal(buildFeederPlan(calendarOf(Array(7).fill(1), Array(7).fill(1), [1])).stats.ironBowlsStacked, 2);
-  assert.equal(buildFeederPlan(sample).stats.ironBowlsStacked, 8);
+  const partial = normalizeCalendar(graph);
+  checkHunt(partial, buildFeederPlan(partial));
+  assert.deepEqual(buildFeederPlan(partial).steps.map(coordinates), [[0, 5], [0, 6]]);
+});
+
+test('all 53 weeks are hunted orthogonally without skipping or re-eating any green cell', () => {
+  const plan = buildFeederPlan(sample);
+  checkHunt(sample, plan);
+  assert.equal(plan.stats.ironBowlsStacked, 8);
+});
+
+test('two clusters separated by ten quiet weeks use a straight crossing', () => {
+  const calendar = calendarOf([0, 0, 1, 2, 0, 0, 0], ...Array(10).fill(Array(7).fill(0)),
+    [0, 0, 0, 1, 4, 0, 0]);
+  const plan = buildFeederPlan(calendar);
+  checkHunt(calendar, plan);
+  assert.equal(plan.eatEvents.length, 4);
+  assert.ok(plan.steps.length < plan.stats.totalCells / 5);
+  assert.deepEqual(plan.steps.slice(1, -1).map(coordinates), Array.from({ length: 12 }, (_, week) => [week, 3]));
+});
+
+test('ties prefer lower levels then earlier coordinates, with a detour instead of a U-turn', () => {
+  const calendar = calendarOf([1, 9], [1, 1], [0, 1]);
+  const plan = buildFeederPlan(calendar);
+  checkHunt(calendar, plan);
+  assert.deepEqual(plan.eatEvents.map(coordinates), [[0, 0], [1, 0], [1, 1], [2, 1], [0, 1]]);
+  assert.equal(plan.steps.length, 8);
+  assert.deepEqual(buildFeederPlan(calendarOf([1, 1], [1])).eatEvents.map(coordinates),
+    [[0, 0], [0, 1], [1, 0]]);
+  assert.deepEqual(buildFeederPlan(calendarOf([0, 1], [1, 0, 1])).eatEvents.map(coordinates),
+    [[0, 1], [1, 0], [1, 2]]);
+});
+
+test('a single-column dead end allows reversal when it is the only way back to food', async () => {
+  const source = readFileSync(new URL('../src/path.mjs', import.meta.url), 'utf8');
+  const { hunt } = await import(`data:text/javascript,${encodeURIComponent(`${source}\nexport { hunt };`)}`);
+  const active = new Map([2, 5, 6].map(weekday => [`0,${weekday}`, { weekIndex: 0, weekday, level: 1 }]));
+  const steps = hunt({ weekIndex: 0, weekday: 5 }, 0, active);
+  assert.deepEqual(steps.map(step => step.weekday), [5, 6, 5, 4, 3, 2]);
+  assert.deepEqual(steps.filter(step => step.ate).map(step => step.weekday), [5, 6, 2]);
 });
 
 test('empty, quiet and single-day plans are safe', () => {
   assert.deepEqual(buildFeederPlan(empty, { speed: 'slow' }), {
-    steps: [], eatEvents: [], durationSec: 32,
+    gridCells: [], steps: [], eatEvents: [], durationSec: 32, stepDurationSec: 0,
     stats: { totalCells: 0, activeCells: 0, totalContributions: 0, riceBowls: 0, ironBowlsStacked: 0 }
   });
-  assert.equal(buildFeederPlan(calendarOf([0])).stats.ironBowlsStacked, 0);
-  assert.equal(buildFeederPlan(calendarOf([1])).steps[0].progress, 0);
-  assert.doesNotMatch(renderFeederSvg(empty), /NaN|undefined|class="iron-bowl"/);
+  const quiet = buildFeederPlan(calendarOf([0], [0], [0]));
+  assert.deepEqual(quiet.steps.map(coordinates), [[0, 3], [1, 3], [2, 3]]);
+  assert.deepEqual(quiet.eatEvents, []);
+  assert.equal(quiet.stats.ironBowlsStacked, 0);
+  assert.deepEqual(buildFeederPlan(calendarOf([0])).steps.map(coordinates), [[0, 0]]);
+  const single = buildFeederPlan(calendarOf([1]));
+  assert.equal(single.steps[0].progress, 0);
+  assert.equal(single.stepDurationSec, 0);
+  assert.deepEqual([single.steps[0].dx, single.steps[0].dy], [1, 0]);
+  assert.doesNotMatch(renderFeederSvg(empty), /NaN|undefined|class="iron-bowl"|class="trail-/);
+  assert.doesNotMatch(renderFeederSvg(calendarOf([1])), /class="trail-/);
 });
 
 function checkSvg(svg, character, theme) {
@@ -133,7 +220,7 @@ function checkSvg(svg, character, theme) {
   assert.ok(svg.includes(CHARACTERS[character].zhName));
   assert.ok(svg.includes(theme === 'dark' ? '#0d1117' : '#ffffff'));
   assert.ok(!/<script|<image|javascript:|\bon\w+\s*=|href\s*=|url\(|https?:\/\//i.test(svg.replace('http://www.w3.org/2000/svg', '')));
-  assert.ok(Buffer.byteLength(svg) < 120000);
+  assert.ok(Buffer.byteLength(svg) < 180000);
 }
 
 for (const character of CHARACTER_IDS) {
@@ -144,10 +231,77 @@ for (const character of CHARACTER_IDS) {
       assert.equal(svg.match(/class="rice-pop"/g).length, 24);
       assert.equal(svg.match(/class="iron-bowl"/g).length, 8);
       assert.equal(svg.match(/@keyframes eat\d+/g).length, buildFeederPlan(sample).stats.activeCells);
-      assert.ok(svg.split('@keyframes mascot-move')[1].split('@keyframes face')[0].match(/%/g).length <= 60);
+      assert.equal(svg.match(/class="trail-dot trail-[123]"/g).length, 3);
+      assert.equal(svg.includes('class="tail-wag"'), character === 'whale');
     });
   }
 }
+
+test('movement retains every grid corner and aims along the outgoing segment', () => {
+  const { steps } = buildFeederPlan(sample);
+  const svg = renderFeederSvg(sample);
+  const movement = svg.split('@keyframes mascot-move{')[1].split('@keyframes face{')[0];
+  const frames = [...movement.matchAll(/([\d.]+)%\{transform:translate\((\d+)px,(\d+)px\)\}/g)]
+    .map(([, progress, left, top]) => [Number(progress), Number(left), Number(top)]);
+  const turns = steps.filter((step, index) => {
+    const before = steps[index - 1];
+    const after = steps[index + 1];
+    return !before || !after || step.weekIndex * 2 !== before.weekIndex + after.weekIndex ||
+      step.weekday * 2 !== before.weekday + after.weekday;
+  });
+  assert.ok(turns.length > 60);
+  const expected = turns.map(step => [
+    Number((3 + 92 * step.progress).toFixed(3)), 34 + step.weekIndex * 15, 90 + step.weekday * 15
+  ]);
+  assert.deepEqual(frames, [[0, ...expected[0].slice(1)], ...expected, [100, ...expected.at(-1).slice(1)]]);
+  const face = svg.split('@keyframes face{')[1].split('}}')[0];
+  for (const step of turns.slice(1, -1)) {
+    const next = steps[step.stepIndex + 1];
+    const arrival = Number((3 + 92 * step.progress).toFixed(3));
+    assert.ok(face.includes(`${arrival}%{transform:scaleX(${next.facing}) rotate(${next.angle}deg)`));
+  }
+  assert.ok(svg.includes('animation-timing-function:steps(1,end)'));
+});
+
+test('all calendar tiles render once and each pop starts at its exact arrival', () => {
+  const { gridCells, eatEvents } = buildFeederPlan(sample);
+  const svg = renderFeederSvg(sample);
+  const tiles = svg.split('<g class="grid">')[1].split('</g>')[0].match(/<rect [^>]+\/>/g);
+  assert.equal(tiles.length, gridCells.length);
+  const rules = new Map([...svg.matchAll(/@keyframes eat(\d+)\{(.+?\}\})/g)]
+    .map(([, index, rule]) => [Number(index), rule]));
+  assert.equal(rules.size, eatEvents.length);
+  gridCells.forEach(({ weekIndex, weekday, level }, index) => {
+    const event = eatEvents.find(food => food.weekIndex === weekIndex && food.weekday === weekday);
+    const fill = THEMES.light.levels[level];
+    const animation = event ? ` style="animation-name:eat${event.stepIndex}"` : '';
+    assert.equal(tiles[index], `<rect x="${28 + weekIndex * 15}" y="${84 + weekday * 15}" fill="${fill}"${animation}/>`);
+    if (!event) return;
+    const at = offset => Number((3 + 92 * event.progress + offset).toFixed(3));
+    const full = `{fill:${fill};transform:scale(1)}`;
+    assert.equal(rules.get(event.stepIndex),
+      `0%,${at(0)}%${full}${at(.35)}%{transform:scale(1.22)}${at(.95)}%,98.5%{fill:${THEMES.light.eatenFill};transform:scale(0.88)}100%${full}}`);
+  });
+});
+
+test('bubbles and sparkles follow the swimmer at one-step intervals and respect reduced motion', () => {
+  const { stepDurationSec } = buildFeederPlan(sample, { speed: 'slow' });
+  for (const character of ['whale', 'gemini']) {
+    const svg = renderFeederSvg(sample, { character, speed: 'slow' });
+    const trail = svg.split('<g class="swimmer">')[0].split('<g class="trail-vis">')[1];
+    const dots = [...trail.matchAll(/class="trail-dot trail-(\d)" style="animation-delay:(\d+)ms"><circle r="([\d.]+)" ([^>]+)/g)];
+    assert.equal(dots.length, 3);
+    const { accent, secondary } = CHARACTERS[character];
+    dots.forEach(([, number, delay, radius, paint], index) => {
+      assert.equal(Number(number), index + 1);
+      assert.equal(Number(delay), Math.round((index + 1) * stepDurationSec * 1000));
+      assert.equal(Number(radius), (character === 'whale' ? [4.4, 3.3, 2.2] : [4, 3, 2])[index]);
+      assert.ok(paint.includes(character === 'whale' ? `fill="${secondary}" stroke="${accent}"` : `fill="${accent}"`));
+    });
+    assert.ok(svg.includes('.swimmer,.trail-dot{animation-name:mascot-move'));
+    assert.ok(svg.includes('@media(prefers-reduced-motion:reduce){*{animation:none!important}}'));
+  }
+});
 
 test('untrusted text stays escaped and rice mode can be disabled', () => {
   const svg = renderFeederSvg({ ...sample, username: `huige<script>&"test' onclick="javascript:` }, { riceMode: false });

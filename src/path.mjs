@@ -1,29 +1,110 @@
 export const SPEED_DURATION_SECONDS = Object.freeze({ slow: 32, normal: 20, fast: 12 });
 
+const cellKey = cell => `${cell.weekIndex},${cell.weekday}`;
+const byPosition = (left, right) => left.weekIndex - right.weekIndex || left.weekday - right.weekday;
+
+function nearestPath(head, directions, { maxWeek, active, remaining }, blocked) {
+  const visited = new Set([cellKey(head)]);
+  let frontier = [head];
+  while (frontier.length) {
+    const next = [];
+    let target;
+    for (const current of frontier) {
+      for (const [dx, dy] of directions) {
+        const weekIndex = current.weekIndex + dx;
+        const weekday = current.weekday + dy;
+        if (weekIndex < 0 || weekIndex > maxWeek || weekday < 0 || weekday > 6) continue;
+        if (current === head && blocked && weekIndex === blocked.weekIndex && weekday === blocked.weekday) continue;
+        const key = `${weekIndex},${weekday}`;
+        if (visited.has(key)) continue;
+        visited.add(key);
+        const node = { weekIndex, weekday, parent: current };
+        next.push(node);
+        if (!remaining.has(key)) continue;
+        const food = active.get(key);
+        if (!target || food.level < target.level ||
+          (food.level === target.level && byPosition(food, target) < 0)) {
+          target = { ...node, level: food.level };
+        }
+      }
+    }
+    if (target) {
+      const path = [];
+      for (let node = target; node !== head; node = node.parent) {
+        path.push({ weekIndex: node.weekIndex, weekday: node.weekday });
+      }
+      return path.reverse();
+    }
+    frontier = next;
+  }
+}
+
+function idleSwim(gridCells, maxWeek) {
+  if (!maxWeek) return gridCells.slice(0, 1);
+  return Array.from({ length: maxWeek + 1 }, (_, weekIndex) => ({ weekIndex, weekday: 3 }));
+}
+
+function hunt(start, maxWeek, active) {
+  const remaining = new Set(active.keys());
+  const grid = { maxWeek, active, remaining };
+  const body = [start];
+  const rawSteps = [{ ...start, ate: remaining.delete(cellKey(start)) }];
+  let curDx = 1;
+  let curDy = 0;
+  while (remaining.size) {
+    const directions = [[curDx, curDy], [-curDy, curDx], [curDy, -curDx], [-curDx, -curDy]];
+    const path = nearestPath(body[0], directions, grid, body[1])
+      ?? nearestPath(body[0], directions, grid);
+    if (!path) throw new Error('Unreachable contribution cell');
+    for (const cell of path) {
+      curDx = cell.weekIndex - body[0].weekIndex;
+      curDy = cell.weekday - body[0].weekday;
+      if (Math.abs(curDx) + Math.abs(curDy) !== 1) throw new Error('Invalid swimming step');
+      body.unshift(cell);
+      if (body.length > 4) body.pop();
+      rawSteps.push({ ...cell, ate: remaining.delete(cellKey(cell)) });
+    }
+  }
+  return rawSteps;
+}
+
 export function buildFeederPlan(calendar, options = {}) {
   const { speed = 'normal', riceMode = true } = options;
   const durationSec = Object.hasOwn(SPEED_DURATION_SECONDS, speed)
     ? SPEED_DURATION_SECONDS[speed] : SPEED_DURATION_SECONDS.normal;
-  const totalCells = calendar.weeks.reduce((sum, week) => sum + week.days.length, 0);
-  const steps = [];
+  const gridCells = calendar.weeks.flatMap(({ weekIndex, days }) =>
+    days.map(({ weekday, date, count, level }) => ({ weekIndex, weekday, date, count, level })));
+  const cells = new Map(gridCells.map(cell => [cellKey(cell), cell]));
+  const active = new Map([...cells].filter(([, cell]) => cell.count > 0 && cell.level >= 1));
+  const activeCells = active.size;
+  const maxWeek = Math.max(0, ...gridCells.map(cell => cell.weekIndex));
+  const firstActive = [...active.values()].sort(byPosition)[0];
+  const rawSteps = firstActive ? hunt({ weekIndex: 0, weekday: firstActive.weekday }, maxWeek, active)
+    : idleSwim(gridCells, maxWeek);
   const eatEvents = [];
-  for (const { weekIndex, days } of calendar.weeks) {
-    const facing = weekIndex % 2 === 0 ? 1 : -1;
-    for (const { weekday, date, count, level } of facing === 1 ? days : [...days].reverse()) {
-      const stepIndex = steps.length;
-      const progress = stepIndex / Math.max(1, totalCells - 1);
-      const cell = { stepIndex, weekIndex, weekday, progress, count, level };
-      steps.push({ ...cell, date, facing });
-      if (count > 0) eatEvents.push({ ...cell, spawnsRice: Boolean(riceMode && level >= 2) });
+  let facing = 1;
+  const steps = rawSteps.map((step, stepIndex) => {
+    const { weekIndex, weekday, ate = false } = step;
+    const { count = 0, level = 0 } = cells.get(cellKey(step)) ?? {};
+    const progress = stepIndex / Math.max(1, rawSteps.length - 1);
+    const from = rawSteps[stepIndex - 1] ?? step;
+    const to = stepIndex ? step : rawSteps[1];
+    const dx = to ? to.weekIndex - from.weekIndex : 1;
+    const dy = to ? to.weekday - from.weekday : 0;
+    facing = dx || facing;
+    const arrival = { stepIndex, weekIndex, weekday, progress, count, level };
+    if (ate) {
+      eatEvents.push({ ...arrival, spawnsRice: Boolean(riceMode && level >= 2) });
     }
-  }
-  const activeCells = eatEvents.length;
-  const totalContributions = totalCells ? calendar.totalContributions : 0;
+    return { ...arrival, dx, dy, facing, angle: dy * 22, ate };
+  });
+  const stepDurationSec = steps.length > 1 ? durationSec * .92 / (steps.length - 1) : 0;
+  const totalContributions = activeCells ? calendar.totalContributions : 0;
   const riceBowls = eatEvents.filter(event => event.spawnsRice).length;
   const ironBowlsStacked = activeCells
     ? Math.min(8, Math.floor(activeCells / 15) + Number(totalContributions > 0)) : 0;
   return {
-    steps, eatEvents, durationSec,
-    stats: { totalCells, activeCells, totalContributions, riceBowls, ironBowlsStacked }
+    gridCells, steps, eatEvents, durationSec, stepDurationSec,
+    stats: { totalCells: gridCells.length, activeCells, totalContributions, riceBowls, ironBowlsStacked }
   };
 }

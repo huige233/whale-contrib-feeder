@@ -28,7 +28,7 @@ function mouth(centerX, centerY) {
 
 function whale({ accent, secondary, eyeColor, hairColor }) {
   return `<g stroke="${eyeColor}" stroke-width=".85" stroke-linejoin="round">
-    <path fill="${accent}" d="M-8 2Q-14 2-16-6Q-10-7-10-3Q-10-9-5-10Q-3-5-8 2Z"/>
+    <g class="tail-wag"><path fill="${accent}" d="M-8 2Q-14 2-16-6Q-10-7-10-3Q-10-9-5-10Q-3-5-8 2Z"/></g>
     <path fill="${accent}" d="M-12 0Q-7 2-5-4C0-15 16-10 15 1C14 14-10 13-12 0Z"/>
     <path fill="${secondary}" stroke="none" d="M-8 5Q-3 7 4 4Q11 1 14 3C12 11-3 12-8 5Z"/>
     <path fill="${hairColor}" d="M3 4Q-4 2-4 8Q1 9 3 4Z"/>

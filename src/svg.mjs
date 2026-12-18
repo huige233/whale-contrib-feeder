@@ -46,40 +46,59 @@ function sample(items, limit) {
     items[Math.round(index * (items.length - 1) / (limit - 1))]);
 }
 
-function movement(steps) {
-  const turns = [];
-  let facing = '0%{transform:scaleX(1)}';
-  for (const [index, step] of steps.entries()) {
+function compressPathCorners(steps) {
+  return steps.filter((step, index) => {
     const next = steps[index + 1];
-    if (!next || step.weekIndex === next.weekIndex) continue;
-    const progress = (step.progress + next.progress) / 2;
-    turns.push({
-      progress,
-      left: (positionX(step) + positionX(next)) / 2,
-      top: (positionY(step) + positionY(next)) / 2 + step.facing * 7.5
-    });
-    facing += `${percent(time(progress))}{transform:scaleX(${next.facing})}`;
-  }
-  const point = step => ({ progress: step.progress, left: positionX(step), top: positionY(step) });
-  const first = point(steps[0]);
-  const last = point(steps.at(-1));
-  const frames = [first, ...sample(turns, 58), last].map(({ progress, left, top }) =>
-    `${percent(time(progress))}{transform:translate(${left}px,${top}px)}`).join('');
-  return `@keyframes mascot-move{0%{transform:translate(${first.left}px,${first.top}px)}${frames}100%{transform:translate(${last.left}px,${last.top}px)}}
-    @keyframes face{${facing}100%{transform:scaleX(${steps.at(-1).facing})}}`;
+    return index === 0 || !next || step.dx !== next.dx || step.dy !== next.dy;
+  });
 }
 
-function renderTiles(steps, theme) {
-  const rules = [];
-  const tiles = steps.map(step => {
-    const name = `eat${step.stepIndex}`;
-    const start = time(step.progress);
-    const active = step.count > 0 && step.level >= 1;
-    if (active) {
-      rules.push(`@keyframes ${name}{${percent(start)}{fill:${theme.levels[step.level]};transform:scale(1)}${percent(start + .4)}{transform:scale(1.2)}${percent(start + 1.1)},100%{fill:${theme.eatenFill};transform:scale(.91)}}`);
+const translate = step => `translate(${positionX(step)}px,${positionY(step)}px)`;
+const aim = step => `scaleX(${step.facing}) rotate(${step.angle}deg)`;
+
+function movement(steps) {
+  const corners = compressPathCorners(steps);
+  const frames = corners.map(step =>
+    `${percent(time(step.progress))}{transform:${translate(step)}}`).join('');
+  let facing = `0%{transform:${aim(steps[0])}}`;
+  for (const step of corners) {
+    const next = steps[step.stepIndex + 1];
+    if (next && (step.facing !== next.facing || step.angle !== next.angle)) {
+      facing += `${percent(time(step.progress))}{transform:${aim(next)}}`;
     }
-    const animation = active ? ` style="animation-name:${name}"` : '';
-    return `<rect x="${positionX(step) - 6}" y="${positionY(step) - 6}" fill="${theme.levels[step.level]}"${animation}/>`;
+  }
+  const last = steps.at(-1);
+  return `@keyframes mascot-move{0%{transform:${translate(steps[0])}}${frames}100%{transform:${translate(last)}}}
+    @keyframes face{${facing}100%{transform:${aim(last)}}}`;
+}
+
+function renderTrail(character, { steps, stepDurationSec }) {
+  if (steps.length <= 1) return '';
+  const whale = character.id === 'whale';
+  const paint = whale ? `fill="${character.secondary}" stroke="${character.accent}"`
+    : `fill="${character.accent}" style="filter:drop-shadow(0 0 3px ${character.secondary})"`;
+  const dots = (whale ? [4.4, 3.3, 2.2] : [4, 3, 2]).map((radius, index) => {
+    const delay = Math.round((index + 1) * stepDurationSec * 1000);
+    return `<g class="trail-dot trail-${index + 1}" style="animation-delay:${delay}ms"><circle r="${radius}" ${paint}/></g>`;
+  });
+  return `<g class="trail-vis">${dots.join('')}</g>`;
+}
+
+function renderTiles(gridCells, eatEvents, theme) {
+  const rules = [];
+  const events = new Map(eatEvents.map(event => [`${event.weekIndex},${event.weekday}`, event]));
+  const tiles = gridCells.map(cell => {
+    const event = events.get(`${cell.weekIndex},${cell.weekday}`);
+    const fill = theme.levels[cell.level];
+    let animation = '';
+    if (event) {
+      const name = `eat${event.stepIndex}`;
+      const start = time(event.progress);
+      const full = `{fill:${fill};transform:scale(1)}`;
+      rules.push(`@keyframes ${name}{0%,${percent(start)}${full}${percent(start + .35)}{transform:scale(1.22)}${percent(start + .95)},98.5%{fill:${theme.eatenFill};transform:scale(0.88)}100%${full}}`);
+      animation = ` style="animation-name:${name}"`;
+    }
+    return `<rect x="${positionX(cell) - 6}" y="${positionY(cell) - 6}" fill="${fill}"${animation}/>`;
   });
   return { css: rules.join(''), grid: tiles.join('') };
 }
@@ -113,27 +132,31 @@ export function renderFeederSvg(calendar, options = {}) {
   const width = 848 + Math.max(0, calendar.weeks.length - 53) * 15;
   const username = escapeText(calendar.username);
   const name = escapeText(character.zhName);
-  const { css, grid } = renderTiles(steps, theme);
-  const origin = steps[0] ?? { weekIndex: 0, weekday: 3, progress: 0, facing: 1 };
+  const { css, grid } = renderTiles(plan.gridCells, eatEvents, theme);
+  const origin = steps[0] ?? { stepIndex: 0, weekIndex: 0, weekday: 3, progress: 0, facing: 1, angle: 0 };
   const mascot = renderMascotSvg(character.id, { bowls: stats.ironBowlsStacked });
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="216" viewBox="0 0 ${width} 216" role="img" aria-labelledby="title">
 <title id="title">@${username} · ${escapeText(character.label)} · ${name} · ${escapeText(character.tagline)}</title>
 <style>
 text{font-family:system-ui,sans-serif;font-size:14px;fill:${theme.text}}
-.grid rect,.swimmer,.direction,.iron-bowl,.rice-pop{animation:${durationSec}s linear infinite;animation-name:none}
+.grid rect,.swimmer,.direction,.iron-bowl,.rice-pop,.trail-vis,.trail-dot{animation:${durationSec}s linear infinite;animation-name:none}
 .grid rect{width:12px;height:12px;rx:3px;transform-box:fill-box;transform-origin:center}
-.swimmer{animation-name:mascot-move;transform:translate(${positionX(origin)}px,${positionY(origin)}px)}
+.swimmer,.trail-dot{animation-name:mascot-move;transform:${translate(origin)}}
+.trail-vis{opacity:0;animation-name:trail-vis}
 .direction{animation-name:face;animation-timing-function:steps(1,end)}
+.tail-wag{transform-box:fill-box;transform-origin:right center;animation:tail-wag .24s ease-in-out infinite alternate}
 .chomp{animation:chomp .28s ease-in-out infinite alternate}
 .foot{animation:walk .24s ease-in-out infinite alternate}
 .foot+.foot{animation-delay:-.24s}
 .rice-pop{opacity:0;animation-name:rice-pop}
+@keyframes trail-vis{0%,3%,95%,100%{opacity:0}6%,92%{opacity:.68}}
+@keyframes tail-wag{from{transform:rotate(-9deg)}to{transform:rotate(9deg)}}
 @keyframes chomp{from{transform:scaleY(.2)}to{transform:scaleY(1.3)}}
 @keyframes walk{to{transform:translateY(-3px)}}
 @keyframes rice-pop{0%{opacity:0;transform:scale(.4)}1%{opacity:1;transform:translateY(-19px) scale(1.15)}4%,100%{opacity:0;transform:translateY(-40px) scale(.8)}}
 ${movement(steps.length ? steps : [origin])}
 ${css}${stackRules(plan)}
-@media(prefers-reduced-motion:reduce){.grid rect,.swimmer,.direction,.chomp,.foot,.rice-pop,.iron-bowl{animation:none!important}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
 </style>
 <rect width="${width - 1}" height="215" x=".5" y=".5" rx="15" fill="${theme.card}" stroke="${theme.border}"/>
 <rect x="24" y="15" width="104" height="30" rx="15" fill="${character.accent}" opacity=".18"/>
@@ -144,6 +167,7 @@ ${css}${stackRules(plan)}
 <text x="${width - 28}" y="35" text-anchor="end" font-weight="600">🍚 x${stats.riceBowls} · 铁盆 x${stats.ironBowlsStacked}</text>
 <path d="M24 55H${width - 24}" stroke="${theme.border}"/>
 <g class="grid">${grid}</g>
+${renderTrail(character, plan)}
 <g class="swimmer"><g class="direction">${mascot}</g></g>
 ${renderRice(eatEvents, durationSec)}
 </svg>`;
