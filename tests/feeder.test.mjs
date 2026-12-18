@@ -115,14 +115,14 @@ function checkHunt(calendar, plan) {
       const dy = step.weekday - steps[index - 1].weekday;
       assert.equal(Math.abs(dx) + Math.abs(dy), 1);
       assert.deepEqual([step.dx, step.dy], [dx, dy]);
-      if (index >= 2) assert.notDeepEqual(coordinates(step), coordinates(steps[index - 2]));
     }
     facing = step.dx || facing;
     assert.deepEqual([step.facing, step.angle], [facing, step.dy * 22]);
     const key = coordinates(step).join(',');
     const food = remaining.get(key);
-    assert.equal(step.ate, Boolean(food));
-    if (food) {
+    const targetLevel = Math.min(...[...remaining.values()].map(cell => cell.level));
+    assert.equal(step.ate, food?.level === targetLevel);
+    if (step.ate) {
       const { weekIndex, weekday, count, level } = food;
       assert.deepEqual(eatEvents[eaten++], {
         stepIndex: index, weekIndex, weekday, progress: step.progress, count, level, spawnsRice: level >= 2
@@ -133,16 +133,16 @@ function checkHunt(calendar, plan) {
   assert.equal(remaining.size, 0);
 }
 
-test('four-way hunts eat each active cell on first arrival, including partial weeks', () => {
+test('four-way hunts eat each cell on its first eligible arrival, including partial weeks', () => {
   const calendar = calendarOf([0, 1, 4], [9, 0, 3], [0, 1]);
   const plan = buildFeederPlan(calendar, { speed: 'fast' });
   checkHunt(calendar, plan);
   const { steps, eatEvents, stats, durationSec, stepDurationSec } = plan;
   assert.equal(durationSec, 12);
-  assert.equal(stepDurationSec, 12 * .92 / 6);
-  assert.deepEqual(steps.map(coordinates), [[0, 1], [0, 2], [1, 2], [2, 2], [2, 1], [2, 0], [1, 0]]);
-  assert.deepEqual([steps[0].dx, steps[0].dy], [0, 1]);
-  assert.deepEqual(eatEvents.map(event => event.stepIndex), [0, 1, 2, 4, 6]);
+  assert.equal(stepDurationSec, 12 * .92 / 8);
+  assert.deepEqual(steps.map(coordinates), [[0, 1], [1, 1], [2, 1], [2, 2], [1, 2], [0, 2], [0, 1], [0, 0], [1, 0]]);
+  assert.deepEqual([steps[0].dx, steps[0].dy], [1, 0]);
+  assert.deepEqual(eatEvents.map(event => event.stepIndex), [0, 2, 4, 5, 8]);
   assert.deepEqual(stats, { totalCells: 8, activeCells: 5, totalContributions: 18, riceBowls: 3, ironBowlsStacked: 1 });
   assert.equal(buildFeederPlan(calendar, { riceMode: false }).stats.riceBowls, 0);
   assert.equal(buildFeederPlan(calendar, { speed: 'other' }).durationSec, 20);
@@ -152,10 +152,47 @@ test('four-way hunts eat each active cell on first arrival, including partial we
   assert.deepEqual(buildFeederPlan(partial).steps.map(coordinates), [[0, 5], [0, 6]]);
 });
 
-test('all 53 weeks are hunted orthogonally without skipping or re-eating any green cell', () => {
+test('all 53 weeks are hunted orthogonally in complete light-to-dark waves', () => {
   const plan = buildFeederPlan(sample);
   checkHunt(sample, plan);
+  assert.equal(plan.eatEvents.length, plan.stats.activeCells);
+  for (let index = 1; index < plan.eatEvents.length; index++) {
+    assert.ok(plan.eatEvents[index].level >= plan.eatEvents[index - 1].level);
+  }
   assert.equal(plan.stats.ironBowlsStacked, 8);
+});
+
+test('the lightest available target sets the starting row even on a darker tile', () => {
+  const calendar = calendarOf([10, 10], [0, 3]);
+  const plan = buildFeederPlan(calendar);
+  checkHunt(calendar, plan);
+  assert.deepEqual(coordinates(plan.steps[0]), [0, 1]);
+  assert.equal(plan.steps[0].ate, false);
+  assert.deepEqual(plan.eatEvents.map(event => event.level), [2, 4, 4]);
+});
+
+test('an open detour avoids a level-4 tile until the level-1 target is eaten', () => {
+  const calendar = calendarOf([0], [10], [1]);
+  const plan = buildFeederPlan(calendar);
+  checkHunt(calendar, plan);
+  assert.deepEqual(plan.steps.map(coordinates), [[0, 0], [0, 1], [1, 1], [2, 1], [2, 0], [1, 0]]);
+  assert.deepEqual(plan.eatEvents.map(event => event.level), [1, 4]);
+});
+
+test('a U-turn takes priority over crossing a darker tile', () => {
+  const calendar = calendarOf([1, 0, 1], [1, 10], [10]);
+  const plan = buildFeederPlan(calendar);
+  checkHunt(calendar, plan);
+  assert.deepEqual(plan.steps.slice(0, 5).map(coordinates), [[0, 0], [1, 0], [0, 0], [0, 1], [0, 2]]);
+});
+
+test('an enclosed level-1 island is eaten before any of its level-4 walls', () => {
+  const calendar = calendarOf([0], [0, 10], [10, 1, 10], [0, 10]);
+  const plan = buildFeederPlan(calendar);
+  checkHunt(calendar, plan);
+  assert.deepEqual(plan.steps.slice(0, 3).map(coordinates), [[0, 1], [1, 1], [2, 1]]);
+  assert.equal(plan.steps[1].ate, false);
+  assert.deepEqual(plan.eatEvents.map(event => event.level), [1, 4, 4, 4, 4]);
 });
 
 test('two clusters separated by ten quiet weeks use a straight crossing', () => {
@@ -168,12 +205,13 @@ test('two clusters separated by ten quiet weeks use a straight crossing', () => 
   assert.deepEqual(plan.steps.slice(1, -1).map(coordinates), Array.from({ length: 12 }, (_, week) => [week, 3]));
 });
 
-test('ties prefer lower levels then earlier coordinates, with a detour instead of a U-turn', () => {
+test('ties within a wave prefer earlier coordinates, with a detour instead of a U-turn', () => {
   const calendar = calendarOf([1, 9], [1, 1], [0, 1]);
   const plan = buildFeederPlan(calendar);
   checkHunt(calendar, plan);
   assert.deepEqual(plan.eatEvents.map(coordinates), [[0, 0], [1, 0], [1, 1], [2, 1], [0, 1]]);
   assert.equal(plan.steps.length, 8);
+  assert.notDeepEqual(coordinates(plan.steps[4]), coordinates(plan.steps[2]));
   assert.deepEqual(buildFeederPlan(calendarOf([1, 1], [1])).eatEvents.map(coordinates),
     [[0, 0], [0, 1], [1, 0]]);
   assert.deepEqual(buildFeederPlan(calendarOf([0, 1], [1, 0, 1])).eatEvents.map(coordinates),

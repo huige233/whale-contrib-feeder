@@ -3,7 +3,7 @@ export const SPEED_DURATION_SECONDS = Object.freeze({ slow: 32, normal: 20, fast
 const cellKey = cell => `${cell.weekIndex},${cell.weekday}`;
 const byPosition = (left, right) => left.weekIndex - right.weekIndex || left.weekday - right.weekday;
 
-function nearestPath(head, directions, { maxWeek, active, remaining }, blocked) {
+function nearestPath(head, directions, { maxWeek, targetKeys }, blocked, higherBlocked) {
   const visited = new Set([cellKey(head)]);
   let frontier = [head];
   while (frontier.length) {
@@ -16,16 +16,11 @@ function nearestPath(head, directions, { maxWeek, active, remaining }, blocked) 
         if (weekIndex < 0 || weekIndex > maxWeek || weekday < 0 || weekday > 6) continue;
         if (current === head && blocked && weekIndex === blocked.weekIndex && weekday === blocked.weekday) continue;
         const key = `${weekIndex},${weekday}`;
-        if (visited.has(key)) continue;
+        if (visited.has(key) || higherBlocked?.(key)) continue;
         visited.add(key);
         const node = { weekIndex, weekday, parent: current };
         next.push(node);
-        if (!remaining.has(key)) continue;
-        const food = active.get(key);
-        if (!target || food.level < target.level ||
-          (food.level === target.level && byPosition(food, target) < 0)) {
-          target = { ...node, level: food.level };
-        }
+        if (targetKeys.has(key) && (!target || byPosition(node, target) < 0)) target = node;
       }
     }
     if (target) {
@@ -46,14 +41,21 @@ function idleSwim(gridCells, maxWeek) {
 
 function hunt(start, maxWeek, active) {
   const remaining = new Set(active.keys());
-  const grid = { maxWeek, active, remaining };
+  const minLevel = () => Math.min(...[...remaining].map(key => active.get(key).level));
   const body = [start];
-  const rawSteps = [{ ...start, ate: remaining.delete(cellKey(start)) }];
+  const startKey = cellKey(start);
+  const rawSteps = [{ ...start, ate: active.get(startKey)?.level === minLevel() && remaining.delete(startKey) }];
   let curDx = 1;
   let curDy = 0;
   while (remaining.size) {
+    const targetLevel = minLevel();
+    const targetKeys = new Set([...remaining].filter(key => active.get(key).level === targetLevel));
+    const higherBlocked = key => remaining.has(key) && active.get(key).level > targetLevel;
+    const grid = { maxWeek, targetKeys };
     const directions = [[curDx, curDy], [-curDy, curDx], [curDy, -curDx], [-curDx, -curDy]];
-    const path = nearestPath(body[0], directions, grid, body[1])
+    const path = nearestPath(body[0], directions, grid, body[1], higherBlocked)
+      ?? nearestPath(body[0], directions, grid, undefined, higherBlocked)
+      ?? nearestPath(body[0], directions, grid, body[1])
       ?? nearestPath(body[0], directions, grid);
     if (!path) throw new Error('Unreachable contribution cell');
     for (const cell of path) {
@@ -62,7 +64,9 @@ function hunt(start, maxWeek, active) {
       if (Math.abs(curDx) + Math.abs(curDy) !== 1) throw new Error('Invalid swimming step');
       body.unshift(cell);
       if (body.length > 4) body.pop();
-      rawSteps.push({ ...cell, ate: remaining.delete(cellKey(cell)) });
+      const key = cellKey(cell);
+      const ate = remaining.has(key) && active.get(key).level <= targetLevel && remaining.delete(key);
+      rawSteps.push({ ...cell, ate });
     }
   }
   return rawSteps;
@@ -78,8 +82,8 @@ export function buildFeederPlan(calendar, options = {}) {
   const active = new Map([...cells].filter(([, cell]) => cell.count > 0 && cell.level >= 1));
   const activeCells = active.size;
   const maxWeek = Math.max(0, ...gridCells.map(cell => cell.weekIndex));
-  const firstActive = [...active.values()].sort(byPosition)[0];
-  const rawSteps = firstActive ? hunt({ weekIndex: 0, weekday: firstActive.weekday }, maxWeek, active)
+  const firstTarget = [...active.values()].sort((left, right) => left.level - right.level || byPosition(left, right))[0];
+  const rawSteps = firstTarget ? hunt({ weekIndex: 0, weekday: firstTarget.weekday }, maxWeek, active)
     : idleSwim(gridCells, maxWeek);
   const eatEvents = [];
   let facing = 1;

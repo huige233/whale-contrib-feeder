@@ -1,8 +1,8 @@
 # whale-contrib-feeder
 
-肥鱼和七位原创 AI 娘学会了像贪吃蛇一样追着 GitHub 贡献日历里的绿格游。角色用广度优先搜索（BFS）寻找最近的绿格，沿行列逐格前进，穿过空白区时尽量走直线。每次转弯，角色都会朝向下一格，肥鱼摆尾吐出一串气泡，AI 娘则留下一串星光。抵达的瞬间，绿格会轻轻弹起、变暗。第二档及以上的格子会送出一碗饭，角色头顶的铁盆也会越摞越高。
+肥鱼和七位原创 AI 娘像贪吃蛇一样在 GitHub 贡献日历里游动，先吃浅绿，再吃深绿（level 1 → 2 → 3 → 4）。每一档吃完才进入下一档。角色用广度优先搜索（BFS）寻找当前档最近的绿格，沿行列逐格前进，绕开更深的绿格。只有在无路可绕时才会穿过深绿格，留到对应阶段再吃。每次转弯，角色都会朝向下一格，肥鱼摆尾吐出一串气泡，AI 娘则留下一串星光。被吃掉的瞬间，绿格会轻轻弹起、变暗。第二档及以上的格子会送出一碗饭，角色头顶的铁盆也会越摞越高。
 
-**English** · A zero-dependency Node.js 20+ CLI and GitHub Action. Render a self-contained animated SVG from GitHub contributions or an offline calendar. The mascot uses four-way breadth-first search (BFS) to hunt the nearest green tile, turns to face each new direction, and leaves a trail of bubbles or sparkles. Each tile pops on arrival. Run `npm run demo` for two SVGs and a standalone preview. Each output line can override the palette, character, speed and rice effects.
+**English** · A zero-dependency Node.js 20+ CLI and GitHub Action. Render a self-contained animated SVG from GitHub contributions or an offline calendar. The mascot clears one shade of green at a time, from light to dark (level 1 → 2 → 3 → 4). It uses four-way breadth-first search (BFS) to find the nearest tile in the current wave, avoiding darker tiles whenever possible. If it must cross a darker tile, it comes back to eat it in its own wave. The mascot turns to face each new direction and leaves a trail of bubbles or sparkles. Each tile pops when eaten. Run `npm run demo` for two SVGs and a standalone preview. Each output line can override the palette, character, speed and rice effects.
 
 ## 本地运行
 
