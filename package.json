@@ -1,0 +1,11 @@
+{
+  "name": "whale-contrib-feeder",
+  "version": "1.0.0",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "bin": { "whale-contrib-feeder": "./src/cli.mjs" },
+  "scripts": {
+    "test": "node --test tests/feeder.test.mjs",
+    "demo": "node src/cli.mjs --input fixtures/sample-calendar.json --out dist/whale-light.svg --theme light --character whale && node src/cli.mjs --input fixtures/sample-calendar.json --out dist/whale-dark.svg --theme dark --character claude --preview-html dist/preview.html"
+  }
+}

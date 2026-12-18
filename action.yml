@@ -1,0 +1,34 @@
+name: "Whale & AI-Girl Contribution Feeder"
+description: "Animate a whale or chibi mascot eating GitHub contribution tiles."
+inputs:
+  github_user_name:
+    description: "GitHub login"
+    required: true
+  github_token:
+    description: "Token for the GitHub GraphQL API"
+    required: false
+    default: ${{ github.token }}
+  character:
+    description: "whale, claude, gpt, gemini, kimi, qwen, grok or glm"
+    required: false
+    default: "whale"
+  outputs:
+    description: |
+      One SVG per line, with optional query parameters:
+      path[?palette=light|dark&character=whale|claude|gpt|gemini|kimi|qwen|grok|glm&speed=slow|normal|fast&rice=true|false]
+    required: true
+  speed:
+    description: "slow, normal or fast"
+    required: false
+    default: "normal"
+  rice_mode:
+    description: "Show floating rice bowls"
+    required: false
+    default: "true"
+  fixture_json:
+    description: "Local calendar JSON path for offline runs"
+    required: false
+    default: ""
+runs:
+  using: "node20"
+  main: "src/action.mjs"
